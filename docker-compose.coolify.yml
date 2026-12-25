@@ -4,6 +4,10 @@
 #   - monta SOMENTE projects/ e sessions/ da conta, somente leitura (nunca a pasta inteira, onde ficam credenciais);
 #   - publica a porta SÓ em 127.0.0.1: os transcripts são sensíveis e a porta 4747 não tem login.
 #     Acesso: ssh -L 4747:127.0.0.1:4747 <vps> e abrir http://localhost:4747
+#   - o domínio aponta para a porta 4748, a do acesso remoto do Habblaud, que exige login (o Traefik cuida do HTTPS).
+#
+# Login do domínio: defina LOGIN_USUARIO e LOGIN_SENHA (10+ caracteres) nas variáveis da aplicação na Coolify e faça
+# o deploy de novo. Sem as duas, a porta 4748 nem abre.
 services:
   habblaud:
     build: .
@@ -11,6 +15,25 @@ services:
     # Os transcripts são 0600 do root: o usuário `node` da imagem não os lê. Sem capabilities (cap_drop ALL),
     # este root só alcança arquivos do próprio root que estejam montados.
     user: "0:0"
+    # Troca a senha pelo hash scrypt que o Habblaud exige (server/remote/password.ts) antes de iniciar o servidor. O sal
+    # fica em /state para o login continuar valendo entre reinícios.
+    command:
+      - node
+      - --input-type=commonjs
+      - -e
+      - |
+        const fs = require('node:fs'), c = require('node:crypto');
+        const user = (process.env.LOGIN_USUARIO || '').trim(), pass = process.env.LOGIN_SENHA || '';
+        delete process.env.LOGIN_SENHA;
+        if (user && pass.length >= 10) {
+          const file = '/state/login-salt';
+          if (!fs.existsSync(file)) fs.writeFileSync(file, c.randomBytes(16).toString('base64url'), { mode: 0o600 });
+          const salt = fs.readFileSync(file, 'utf8').trim();
+          const key = c.scryptSync(pass.normalize('NFC'), Buffer.from(salt, 'base64url'), 32, { N: 32768, r: 8, p: 1, maxmem: 67108864 });
+          process.env.HABBLAUD_REMOTE_USER = user;
+          process.env.HABBLAUD_REMOTE_PASSWORD_HASH = ['scrypt', 15, 8, 1, salt, key.toString('base64url')].join(':');
+        } else console.warn('[login] acesso pelo dominio desligado: defina LOGIN_USUARIO e LOGIN_SENHA (10+ caracteres)');
+        import('/app/dist/server/index.js');
     ports:
       - "127.0.0.1:4747:4747"
     environment:
@@ -21,6 +44,13 @@ services:
       HABBLAUD_WORLD: "0"
       HABBLAUD_LANG: pt-BR
       TZ: America/Fortaleza
+      LOGIN_USUARIO: ${LOGIN_USUARIO:-}
+      LOGIN_SENHA: ${LOGIN_SENHA:-}
+      HABBLAUD_ALLOWED_HOSTS: ${HABBLAUD_ALLOWED_HOSTS:-}
+      # HTTP só entre o Traefik e o container, na rede Docker da aplicação; para fora é sempre HTTPS.
+      HABBLAUD_REMOTE_INSECURE_HTTP: "1"
+      # IPs do Traefik e do gateway na rede da aplicação, para o freio de tentativas ver o IP real do visitante.
+      HABBLAUD_REMOTE_TRUST_PROXY: ${HABBLAUD_REMOTE_TRUST_PROXY:-}
     volumes:
       - habblaud-state:/state
       - type: bind
