@@ -4,6 +4,7 @@
 // digitado. O pedido pode levar anexos (POST /api/spawn/attachments, um por arquivo, antes do pedido) e ser ditado
 // (ui/dictation.ts, Whisper local no Mac). Pasta que o Claude Code não conhece cai no app (Enter lá).
 import { tr } from '../../../shared/i18n';
+import { CLAUDE_MODELS, isSpawnModel, LOCAL_MODEL, type LocalModelInfo } from '../../../shared/spawn-models';
 import { isDemoId } from '../../../shared/timeline';
 import type { OfficeSnapshot } from '../../../shared/types';
 import type { UiContext } from './context';
@@ -21,6 +22,7 @@ const POLL_MS = 700;
  */
 const WAIT_MS = 90_000;
 const LAST_FOLDER_KEY = 'habblaud.spawn.folder';
+const LAST_MODEL_KEY = 'habblaud.spawn.model';
 
 interface SpawnInfo {
   id: string;
@@ -92,20 +94,30 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-function readPref(): string {
+function readPref(key = LAST_FOLDER_KEY): string {
   try {
-    return localStorage.getItem(LAST_FOLDER_KEY) ?? '';
+    return localStorage.getItem(key) ?? '';
   } catch {
     return '';
   }
 }
 
-function writePref(path: string): void {
+function writePref(value: string, key = LAST_FOLDER_KEY): void {
   try {
-    localStorage.setItem(LAST_FOLDER_KEY, path);
+    localStorage.setItem(key, value);
   } catch {
     // sem armazenamento: só não lembra
   }
+}
+
+/** Opções do modelo: o padrão, os do Claude e, se o computador tiver um configurado, o local (desligado = não dá para escolher). */
+export function modelOptions(local?: LocalModelInfo): Array<{ value: string; label: string; disabled: boolean }> {
+  const list = [
+    { value: '', label: tr('Padrão do Claude Code'), disabled: false },
+    ...CLAUDE_MODELS.map((m) => ({ value: m as string, label: m[0].toUpperCase() + m.slice(1), disabled: false })),
+  ];
+  if (local) list.push({ value: LOCAL_MODEL, label: local.online ? tr('{0} (local)', [local.name]) : tr('{0} (local, desligado)', [local.name]), disabled: !local.online });
+  return list;
 }
 
 interface PendingFile {
@@ -119,6 +131,7 @@ export class SpawnPanel {
   private readonly folderList: HTMLElement;
   private readonly otherBtn: HTMLButtonElement;
   private readonly folder: HTMLInputElement;
+  private readonly model: HTMLSelectElement;
   private readonly prompt: HTMLTextAreaElement;
   private readonly fileInput: HTMLInputElement;
   private readonly fileList: HTMLElement;
@@ -141,6 +154,8 @@ export class SpawnPanel {
       hidden: true,
       attrs: { id: 'ui-spawn-folder', placeholder: '/Users/voce/projeto', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'none', 'aria-label': tr('Caminho da pasta') },
     });
+    this.model = h('select', { class: 'ui-rename__input', attrs: { id: 'ui-spawn-model' } });
+    this.renderModels();
     this.prompt = h('textarea', {
       class: 'ui-rename__input ui-spawn__prompt',
       attrs: { id: 'ui-spawn-prompt', rows: 5, maxlength: SPAWN_PROMPT_MAX, placeholder: tr('O que o agente deve fazer (opcional)') },
@@ -192,6 +207,8 @@ export class SpawnPanel {
         this.folderList,
         this.otherBtn,
         this.folder,
+        h('label', { class: 'ui-spawn__label', attrs: { for: 'ui-spawn-model' }, text: tr('Modelo') }),
+        this.model,
         h('label', { class: 'ui-spawn__label', attrs: { for: 'ui-spawn-prompt' }, text: tr('Pedido') }),
         this.prompt,
         h('div', { class: 'ui-spawn__tools' }, this.dictate.el, attachBtn, this.fileInput),
@@ -221,6 +238,7 @@ export class SpawnPanel {
     // Primeiro com o que o escritório já sabe; a lista do servidor (histórico) chega logo depois.
     if (!this.folders.length) this.setFolders(spawnFolders(this.ctx.store.snapshot).map((path) => ({ path, name: path.split(/[\\/]/).pop() || path, lastAt: 0 })));
     void this.loadFolders();
+    void this.loadModels();
     void this.checkDictation();
     if (!this.busy) setText(this.status, '');
     const r = anchor.getBoundingClientRect();
@@ -247,6 +265,22 @@ export class SpawnPanel {
     } catch {
       // fica a lista das salas
     }
+  }
+
+  private async loadModels(): Promise<void> {
+    try {
+      this.renderModels((await api<{ local?: LocalModelInfo }>('/api/spawn')).local);
+    } catch {
+      // ficam os do Claude
+    }
+  }
+
+  /** Mantém a escolha da pessoa (ou a última usada); se ela não dá mais, volta ao padrão. */
+  private renderModels(local?: LocalModelInfo): void {
+    const wanted = this.model.options.length > 1 && this.model.value ? this.model.value : readPref(LAST_MODEL_KEY);
+    const list = modelOptions(local);
+    this.model.replaceChildren(...list.map((o) => h('option', { text: o.label, attrs: { value: o.value, disabled: o.disabled } })));
+    this.model.value = isSpawnModel(wanted) && list.some((o) => o.value === wanted && !o.disabled) ? wanted : '';
   }
 
   private async checkDictation(): Promise<void> {
@@ -369,7 +403,7 @@ export class SpawnPanel {
       let info = await api<SpawnInfo>('/api/spawn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder, prompt: this.prompt.value, ...(ids.length ? { attachments: ids } : {}) }),
+        body: JSON.stringify({ folder, prompt: this.prompt.value, ...(this.model.value ? { model: this.model.value } : {}), ...(ids.length ? { attachments: ids } : {}) }),
       });
       const end = Date.now() + WAIT_MS;
       while ((info.status === 'queued' || info.status === 'sent') && Date.now() < end) {
@@ -389,6 +423,7 @@ export class SpawnPanel {
         this.prompt.value = '';
         this.clearFiles();
         writePref(folder);
+        writePref(this.model.value, LAST_MODEL_KEY);
         this.ctx.announce(running ? tr('Agente novo rodando.') : tr('Agente novo aberto no app do Claude.'));
       } else this.say(info.error ? tr('Não abriu: {0}', [info.error]) : tr('O computador não confirmou a abertura.'), true);
     } catch (err) {
