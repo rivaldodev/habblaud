@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { tr } from '../../shared/i18n';
+import { isSpawnModel, LOCAL_MODEL, parseLocalInfo, type LocalModelInfo, type SpawnModel } from '../../shared/spawn-models';
 import { claudeLaunch } from '../claude-bin';
 import { hostFolder } from '../wsl';
 import { attachmentsRoot, promptWithAttachments, writeAttachments, type Attachment, type AttachmentStore } from './attachments';
@@ -45,6 +46,8 @@ const ERROR_MAX = 300;
 export interface SpawnRequest {
   folder: string;
   prompt: string;
+  /** Ausente = o modelo padrão do Claude Code. */
+  model?: SpawnModel;
 }
 
 export type SpawnStatus = 'queued' | 'sent' | 'opened' | 'failed';
@@ -78,7 +81,9 @@ export function parseSpawn(raw: unknown): SpawnRequest | { error: string } {
     return { error: tr('escolha uma pasta (caminho absoluto, ex.: /Users/voce/projeto)') };
   }
   if (prompt.length > PROMPT_MAX || prompt.includes('\0')) return { error: tr('o pedido passa de {0} caracteres', [PROMPT_MAX]) };
-  return { folder, prompt };
+  if (r.model === undefined || r.model === '') return { folder, prompt };
+  if (!isSpawnModel(r.model)) return { error: tr('modelo desconhecido') };
+  return { folder, prompt, model: r.model };
 }
 
 /** O link que o app do Claude entende (claude://code/new; `q` = pedido já escrito). */
@@ -98,17 +103,22 @@ export function sessionName(prompt: string): string {
 }
 
 /** Argumentos do `claude`: o pedido depois de `--` (um pedido "doctor" ou "-x" continua sendo pedido). */
-export function cliArgs(req: SpawnRequest): string[] {
+export function cliArgs(req: SpawnRequest, localSettings?: string): string[] {
   const args = ['--bg', '-n', sessionName(req.prompt)];
+  // O servidor local ignora o nome do modelo; o Claude Code só precisa de um que ele conheça.
+  if (req.model === LOCAL_MODEL) args.push('--settings', localSettings ?? '', '--model', 'sonnet');
+  else if (req.model) args.push('--model', req.model);
   return req.prompt.trim() ? [...args, '--', req.prompt] : args;
 }
 
 /** `claude --bg` na pasta do pedido; devolve o id curto que ele imprime ("backgrounded · 7eacc670 · nome"). */
-export function createCliRunner(bin: string, timeoutMs = CLI_TIMEOUT_MS): CliRunner {
+export function createCliRunner(bin: string, timeoutMs = CLI_TIMEOUT_MS, localSettings?: () => string | undefined): CliRunner {
   return (req) =>
     new Promise((ok) => {
+      const local = req.model === LOCAL_MODEL ? localSettings?.() : undefined;
+      if (req.model === LOCAL_MODEL && !local) return ok({ ok: false, error: tr('o modelo local não está configurado neste computador') });
       // Lançador do npm/bun no Windows: roda o programa de verdade; .cmd desconhecido, pelo cmd.exe, escapado.
-      const run = claudeLaunch(bin, cliArgs(req));
+      const run = claudeLaunch(bin, cliArgs(req, local));
       const opts = { cwd: req.folder, timeout: timeoutMs, windowsHide: true, windowsVerbatimArguments: run.verbatim, encoding: 'utf8' } as const;
       const child = execFile(run.file, run.args, opts, (err, out, stderr) => {
         const id = /backgrounded\s*·\s*([\w-]+)/.exec(out ?? '')?.[1];
@@ -135,6 +145,8 @@ export async function launch(req: SpawnRequest, open: Opener, cli?: CliRunner): 
     if (r.ok) return { ok: true, how: 'cli' };
     note = cliNote(r.error);
   }
+  // O link do app não leva o modelo: abrir lá usaria outro no lugar do local.
+  if (req.model === LOCAL_MODEL) return { ok: false, error: note ?? tr('o modelo local precisa do claude neste computador') };
   const o = await open(spawnUrl(req)).catch(() => ({ ok: false as const, error: tr('falhou ao abrir o app') }));
   if (!o.ok) return note ? { ok: false, error: tr('{0}; e o app não abriu ({1})', [note, o.error]).slice(0, ERROR_MAX) } : o;
   return note ? { ok: true, how: 'app', note } : { ok: true, how: 'app' };
@@ -200,6 +212,7 @@ export type SpawnSubmit = { spawn: SpawnInfo } | { error: 'invalid' | 'unavailab
 export class SpawnService {
   private readonly entries = new Map<string, Entry>();
   private hostSeenAt = -Infinity;
+  private localInfo?: LocalModelInfo;
   private readonly now: () => number;
 
   constructor(private readonly opts: SpawnServiceOptions = {}) {
@@ -215,6 +228,11 @@ export class SpawnService {
     return this.opts.opener ? 'direct' : 'host';
   }
 
+  /** Modelo local contado pelo auxiliar (undefined = não configurado ou auxiliar parado). */
+  local(): LocalModelInfo | undefined {
+    return this.available() ? this.localInfo : undefined;
+  }
+
   submit(raw: unknown): SpawnSubmit {
     this.prune();
     const req = parseSpawn(raw);
@@ -222,6 +240,7 @@ export class SpawnService {
     if (!this.available()) {
       return { error: 'unavailable', reason: tr('o auxiliar do computador não está rodando: deixe npm run codex:bridge no ar (o Habblaud está no Docker)') };
     }
+    if (req.model === LOCAL_MODEL && !this.local()?.online) return { error: 'unavailable', reason: tr('o modelo local não está respondendo: confira se o computador dele está ligado') };
     let open = 0;
     for (const e of this.entries.values()) if (e.info.status === 'queued' || e.info.status === 'sent') open++;
     if (open >= MAX_OPEN) return { error: 'too-many', reason: tr('já há {0} agentes novos esperando para abrir', [MAX_OPEN]) };
@@ -247,8 +266,9 @@ export class SpawnService {
   }
 
   /** Rodada do auxiliar: marca presença e entrega os pedidos na fila (ele monta o link: não abre um vindo de fora). */
-  poll(): PolledSpawn[] {
+  poll(raw?: unknown): PolledSpawn[] {
     this.hostSeenAt = this.now();
+    this.localInfo = parseLocalInfo(raw);
     this.prune();
     const out: PolledSpawn[] = [];
     for (const e of this.entries.values()) {
@@ -257,7 +277,7 @@ export class SpawnService {
       e.at = this.now();
       const files = e.files.map((f) => ({ name: f.name, type: f.type, data: f.data.toString('base64') }));
       this.dropFiles(e);
-      out.push({ id: e.info.id, folder: e.req.folder, prompt: e.req.prompt, files });
+      out.push({ id: e.info.id, folder: e.req.folder, prompt: e.req.prompt, ...(e.req.model ? { model: e.req.model } : {}), files });
     }
     return out;
   }
@@ -292,7 +312,7 @@ export class SpawnService {
     } finally {
       this.dropFiles(e);
     }
-    const req = { folder: e.req.folder, prompt: promptWithAttachments(e.req.prompt, paths) };
+    const req = { ...e.req, prompt: promptWithAttachments(e.req.prompt, paths) };
     this.resolve(e, await launch(req, opener, cli && ((r) => cli({ ...r, folder: here(r.folder) }))));
   }
 
