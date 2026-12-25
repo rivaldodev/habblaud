@@ -2,6 +2,7 @@
 #
 # Faz o papel do docker-compose.override.yml que o `npm run docker:up` geraria:
 #   - monta SOMENTE projects/ e sessions/ da conta, somente leitura (nunca a pasta inteira, onde ficam credenciais);
+#   - monta ~/.habblaud/usage (uso de 5h/semanal gravado pelo mod), somente leitura;
 #   - publica a porta SÓ em 127.0.0.1: os transcripts são sensíveis e a porta 4747 não tem login.
 #     Acesso: ssh -L 4747:127.0.0.1:4747 <vps> e abrir http://localhost:4747
 #   - o domínio aponta para a porta 4748, a do acesso remoto do Habblaud, que exige login (o Traefik cuida do HTTPS).
@@ -38,7 +39,9 @@ services:
       - "127.0.0.1:4747:4747"
     environment:
       HABBLAUD_BIND: 127.0.0.1
-      HABBLAUD_CLAUDE_DIRS: /claude/root
+      # O nome da pasta é o id da conta e precisa ser o mesmo que o mod grava (a pasta ~/.claude).
+      HABBLAUD_CLAUDE_DIRS: /claude/.claude
+      HABBLAUD_USAGE_DIR: /usage
       # Fora de /data, que na imagem pertence ao `node` e o root sem capabilities não conseguiria gravar.
       HABBLAUD_DATA_DIR: /state
       HABBLAUD_WORLD: "0"
@@ -55,13 +58,19 @@ services:
       - habblaud-state:/state
       - type: bind
         source: /root/.claude/projects
-        target: /claude/root/projects
+        target: /claude/.claude/projects
         read_only: true
         bind:
           create_host_path: false
       - type: bind
         source: /root/.claude/sessions
-        target: /claude/root/sessions
+        target: /claude/.claude/sessions
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /root/.habblaud/usage
+        target: /usage
         read_only: true
         bind:
           create_host_path: false
