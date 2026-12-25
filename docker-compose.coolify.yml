@@ -9,6 +9,9 @@
 #
 # Login do domínio: defina LOGIN_USUARIO e LOGIN_SENHA (10+ caracteres) nas variáveis da aplicação na Coolify e faça
 # o deploy de novo. Sem as duas, a porta 4748 nem abre.
+#
+# Novo agente, anexos e lista de arquivos dependem do auxiliar no host (scripts/codex-bridge.ts), que na VPS roda como
+# o serviço systemd habblaud-helper, a partir de /opt/habblaud.
 services:
   habblaud:
     build: .
@@ -47,10 +50,12 @@ services:
       HABBLAUD_WORLD: "0"
       HABBLAUD_LANG: pt-BR
       TZ: America/Fortaleza
+      # Novo agente pelo escritório (quem começa a sessão é o auxiliar no host).
+      HABBLAUD_PTY: "1"
       LOGIN_USUARIO: ${LOGIN_USUARIO:-}
       LOGIN_SENHA: ${LOGIN_SENHA:-}
-      # O que o domínio (com login) pode fazer: responder permissões, mandar mensagens e ver a conversa.
-      HABBLAUD_REMOTE_ALLOW: permissions,messages,terminal
+      # O que o domínio (com login) pode fazer: responder permissões, mandar mensagens, ver a conversa e abrir agentes.
+      HABBLAUD_REMOTE_ALLOW: permissions,messages,terminal,spawn
       HABBLAUD_ALLOWED_HOSTS: ${HABBLAUD_ALLOWED_HOSTS:-}
       # HTTP só entre o Traefik e o container, na rede Docker da aplicação; para fora é sempre HTTPS.
       HABBLAUD_REMOTE_INSECURE_HTTP: "1"
