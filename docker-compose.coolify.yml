@@ -1,7 +1,7 @@
-# Habblaud na Coolify (build pack "Docker Compose"), observando o Claude Code do root da VPS.
+# Habblaud na Coolify (build pack "Docker Compose"), observando o Claude Code do root e do ubuntu da VPS.
 #
 # Faz o papel do docker-compose.override.yml que o `npm run docker:up` geraria:
-#   - monta SOMENTE projects/ e sessions/ da conta, somente leitura (nunca a pasta inteira, onde ficam credenciais);
+#   - monta SOMENTE projects/ e sessions/ de cada conta, somente leitura (nunca a pasta inteira, onde ficam credenciais);
 #   - monta ~/.habblaud/usage (uso de 5h/semanal gravado pelo mod), somente leitura;
 #   - publica a porta SÓ em 127.0.0.1: os transcripts são sensíveis e a porta 4747 não tem login.
 #     Acesso: ssh -L 4747:127.0.0.1:4747 <vps> e abrir http://localhost:4747
@@ -13,8 +13,8 @@ services:
   habblaud:
     build: .
     restart: unless-stopped
-    # Os transcripts são 0600 do root: o usuário `node` da imagem não os lê. Sem capabilities (cap_drop ALL),
-    # este root só alcança arquivos do próprio root que estejam montados.
+    # Os transcripts são 0600 do dono (root ou ubuntu): o usuário `node` da imagem não os lê. A única capability é a de
+    # leitura (DAC_READ_SEARCH, ver cap_add), para alcançar os do ubuntu; só o que está montado fica visível.
     user: "0:0"
     # Troca a senha pelo hash scrypt que o Habblaud exige (server/remote/password.ts) antes de iniciar o servidor. O sal
     # fica em /state para o login continuar valendo entre reinícios.
@@ -39,8 +39,8 @@ services:
       - "127.0.0.1:4747:4747"
     environment:
       HABBLAUD_BIND: 127.0.0.1
-      # O nome da pasta é o id da conta e precisa ser o mesmo que o mod grava (a pasta ~/.claude).
-      HABBLAUD_CLAUDE_DIRS: /claude/.claude
+      # O nome da pasta é o id da conta; o do root precisa ser o mesmo que o mod grava no uso (a pasta ~/.claude).
+      HABBLAUD_CLAUDE_DIRS: /claude/.claude,/claude/.claude-ubuntu
       HABBLAUD_USAGE_DIR: /usage
       # Fora de /data, que na imagem pertence ao `node` e o root sem capabilities não conseguiria gravar.
       HABBLAUD_DATA_DIR: /state
@@ -49,6 +49,8 @@ services:
       TZ: America/Fortaleza
       LOGIN_USUARIO: ${LOGIN_USUARIO:-}
       LOGIN_SENHA: ${LOGIN_SENHA:-}
+      # O que o domínio (com login) pode fazer: responder permissões, mandar mensagens e ver a conversa.
+      HABBLAUD_REMOTE_ALLOW: permissions,messages,terminal
       HABBLAUD_ALLOWED_HOSTS: ${HABBLAUD_ALLOWED_HOSTS:-}
       # HTTP só entre o Traefik e o container, na rede Docker da aplicação; para fora é sempre HTTPS.
       HABBLAUD_REMOTE_INSECURE_HTTP: "1"
@@ -69,6 +71,18 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: /home/ubuntu/.claude/projects
+        target: /claude/.claude-ubuntu/projects
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/ubuntu/.claude/sessions
+        target: /claude/.claude-ubuntu/sessions
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: /root/.habblaud/usage
         target: /usage
         read_only: true
@@ -79,6 +93,8 @@ services:
       - /tmp:size=64m
     cap_drop:
       - ALL
+    cap_add:
+      - DAC_READ_SEARCH
     security_opt:
       - no-new-privileges:true
     init: true
