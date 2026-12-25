@@ -1,0 +1,48 @@
+# Habblaud na Coolify (build pack "Docker Compose"), observando o Claude Code do root da VPS.
+#
+# Faz o papel do docker-compose.override.yml que o `npm run docker:up` geraria:
+#   - monta SOMENTE projects/ e sessions/ da conta, somente leitura (nunca a pasta inteira, onde ficam credenciais);
+#   - publica a porta SÓ em 127.0.0.1: os transcripts são sensíveis e a porta 4747 não tem login.
+#     Acesso: ssh -L 4747:127.0.0.1:4747 <vps> e abrir http://localhost:4747
+services:
+  habblaud:
+    build: .
+    restart: unless-stopped
+    # Os transcripts são 0600 do root: o usuário `node` da imagem não os lê. Sem capabilities (cap_drop ALL),
+    # este root só alcança arquivos do próprio root que estejam montados.
+    user: "0:0"
+    ports:
+      - "127.0.0.1:4747:4747"
+    environment:
+      HABBLAUD_BIND: 127.0.0.1
+      HABBLAUD_CLAUDE_DIRS: /claude/root
+      # Fora de /data, que na imagem pertence ao `node` e o root sem capabilities não conseguiria gravar.
+      HABBLAUD_DATA_DIR: /state
+      HABBLAUD_WORLD: "0"
+      HABBLAUD_LANG: pt-BR
+      TZ: America/Fortaleza
+    volumes:
+      - habblaud-state:/state
+      - type: bind
+        source: /root/.claude/projects
+        target: /claude/root/projects
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /root/.claude/sessions
+        target: /claude/root/sessions
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+volumes:
+  habblaud-state:
