@@ -4,7 +4,7 @@
 // digitado. O pedido pode levar anexos (POST /api/spawn/attachments, um por arquivo, antes do pedido) e ser ditado
 // (ui/dictation.ts, Whisper local no Mac). Pasta que o Claude Code não conhece cai no app (Enter lá).
 import { tr } from '../../../shared/i18n';
-import { CLAUDE_MODELS, isSpawnModel, LOCAL_MODEL, type LocalModelInfo } from '../../../shared/spawn-models';
+import { isSpawnModel, LOCAL_MODEL, MODEL_ALIASES, MODEL_VERSIONS, type LocalModelInfo } from '../../../shared/spawn-models';
 import { isDemoId } from '../../../shared/timeline';
 import type { OfficeSnapshot } from '../../../shared/types';
 import type { UiContext } from './context';
@@ -110,14 +110,18 @@ function writePref(value: string, key = LAST_FOLDER_KEY): void {
   }
 }
 
-/** Opções do modelo: o padrão, os do Claude e, se o computador tiver um configurado, o local (desligado = não dá para escolher). */
-export function modelOptions(local?: LocalModelInfo): Array<{ value: string; label: string; disabled: boolean }> {
-  const list = [
-    { value: '', label: tr('Padrão do Claude Code'), disabled: false },
-    ...CLAUDE_MODELS.map((m) => ({ value: m as string, label: m[0].toUpperCase() + m.slice(1), disabled: false })),
-  ];
-  if (local) list.push({ value: LOCAL_MODEL, label: local.online ? tr('{0} (local)', [local.name]) : tr('{0} (local, desligado)', [local.name]), disabled: !local.online });
-  return list;
+export interface ModelOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+/** Opções do modelo em grupos: o padrão, o local (se configurado; desligado = não dá para escolher), os apelidos e as versões. */
+export function modelOptions(local?: LocalModelInfo): Array<{ group?: string; options: ModelOption[] }> {
+  const top: ModelOption[] = [{ value: '', label: tr('Padrão do Claude Code') }];
+  if (local) top.push({ value: LOCAL_MODEL, label: local.online ? tr('{0} (local)', [local.name]) : tr('{0} (local, desligado)', [local.name]), disabled: !local.online });
+  const list = (models: ReadonlyArray<{ id: string; label: string }>): ModelOption[] => models.map((m) => ({ value: m.id, label: m.label }));
+  return [{ options: top }, { group: tr('Sempre a versão mais nova'), options: list(MODEL_ALIASES) }, { group: tr('Versão específica'), options: list(MODEL_VERSIONS) }];
 }
 
 interface PendingFile {
@@ -278,9 +282,10 @@ export class SpawnPanel {
   /** Mantém a escolha da pessoa (ou a última usada); se ela não dá mais, volta ao padrão. */
   private renderModels(local?: LocalModelInfo): void {
     const wanted = this.model.options.length > 1 && this.model.value ? this.model.value : readPref(LAST_MODEL_KEY);
-    const list = modelOptions(local);
-    this.model.replaceChildren(...list.map((o) => h('option', { text: o.label, attrs: { value: o.value, disabled: o.disabled } })));
-    this.model.value = isSpawnModel(wanted) && list.some((o) => o.value === wanted && !o.disabled) ? wanted : '';
+    const groups = modelOptions(local);
+    const option = (o: ModelOption) => h('option', { text: o.label, attrs: { value: o.value, disabled: o.disabled } });
+    this.model.replaceChildren(...groups.flatMap((g) => (g.group ? [h('optgroup', { attrs: { label: g.group } }, ...g.options.map(option))] : g.options.map(option))));
+    this.model.value = isSpawnModel(wanted) && groups.some((g) => g.options.some((o) => o.value === wanted && !o.disabled)) ? wanted : '';
   }
 
   private async checkDictation(): Promise<void> {
