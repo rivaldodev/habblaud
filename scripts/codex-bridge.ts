@@ -23,6 +23,8 @@ import { isClaudeDir } from '../server/accounts/detect';
 import { createCodexQueueRunner, findCodexBin, THREAD_ID, type CodexQueueResult, type CodexQueueRunner } from '../server/messages/codex';
 import { tr } from '../shared/i18n';
 import { createCliRunner, createOpener, folderProblem, launch, parseSpawn, type CliRunner, type Opener, type SpawnHow } from '../server/spawn/spawn';
+import { LocalModel } from '../server/spawn/local-model';
+import type { LocalModelInfo } from '../shared/spawn-models';
 import { runnableClaudeBin } from '../server/claude-bin';
 import { hostFolder } from '../server/wsl';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENTS_PER_SPAWN, attachmentsRoot, promptWithAttachments, pruneAttachments, safeFileName, writeAttachments, type Attachment } from '../server/spawn/attachments';
@@ -223,9 +225,10 @@ export async function spawnRound(
   write: (id: string, files: readonly Attachment[]) => string[] = (id, files) => writeAttachments(attachmentsRoot(), id, files),
   cli?: CliRunner,
   here: (folder: string) => string = hostFolder,
+  local?: () => LocalModelInfo | undefined,
 ): Promise<RoundResult> {
   const cliHere: CliRunner | undefined = cli && ((req) => cli({ ...req, folder: here(req.folder) }));
-  const polled = await post('/api/host/spawn/poll', {});
+  const polled = await post('/api/host/spawn/poll', { local: local?.() });
   if (!polled) return { state: 'down' };
   const list = rec(polled.json)?.spawns;
   if (polled.status !== 200 || !Array.isArray(list)) return { state: 'refused', status: polled.status };
@@ -244,7 +247,7 @@ export async function spawnRound(
     let r: { ok: true; how: SpawnHow; note?: string } | { ok: false; error: string };
     try {
       const paths = write(id, files);
-      r = await launch({ folder: req.folder, prompt: promptWithAttachments(req.prompt, paths) }, open, cliHere);
+      r = await launch({ ...req, prompt: promptWithAttachments(req.prompt, paths) }, open, cliHere);
     } catch (err) {
       r = { ok: false, error: String((err as Error)?.message ?? err) };
     }
@@ -387,8 +390,9 @@ async function main(): Promise<void> {
   const bin = findCodexBin(process.env);
   const run = bin ? createCodexQueueRunner(bin) : undefined;
   const open = createOpener();
+  const localModel = new LocalModel();
   const claudeBin = runnableClaudeBin(process.env);
-  const cli = claudeBin ? createCliRunner(claudeBin) : undefined;
+  const cli = claudeBin ? createCliRunner(claudeBin, undefined, () => localModel.settings()) : undefined;
   const post = httpPost(parsed.port);
   const log = (line: string) => console.log(`[codex-bridge] ${line}`);
   log(
@@ -424,7 +428,7 @@ async function main(): Promise<void> {
   let spawned: RoundResult = { state: 'ok', results: [] };
   for (;;) {
     if (Date.now() >= spawnRetryAt) {
-      spawned = await spawnRound(post, open, log, undefined, undefined, cli);
+      spawned = await spawnRound(post, open, log, undefined, undefined, cli, undefined, () => localModel.info());
       if (spawned.state === 'refused') spawnRetryAt = Date.now() + REFUSED_RETRY_MS;
     }
     const r = run ? await round(post, run, log) : spawned;
