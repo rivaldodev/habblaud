@@ -543,7 +543,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       const spawn = deps.spawn;
       if (!spawn) sendJson(res, 403, { error: tr('novo agente pelo escritório desligado') });
       else if (!trusted(req, 'spawn')) sendJson(res, 403, { error: denied(req, tr('agentes novos só são abertos pelo próprio computador (http://localhost)')) });
-      else if (path === '/api/spawn' && isRead) sendJson(res, 200, { available: spawn.available(), mode: spawn.mode() });
+      else if (path === '/api/spawn' && isRead) sendJson(res, 200, { available: spawn.available(), mode: spawn.mode(), local: spawn.local() });
       else if (path === '/api/spawn/folders') {
         if (!isRead) methodNotAllowed(res, 'GET');
         else (deps.spawnFolders ?? (async () => []))().then((folders) => sendJson(res, 200, { folders }), (err) => fail(res, err));
@@ -669,8 +669,9 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
       else if (!trusted(req) || (!deps.inDocker && !isLoopbackAddress(req.socket.remoteAddress))) {
         sendJson(res, 403, { error: denied(req, tr('só o auxiliar do próprio computador')) });
       } else if (path === '/api/host/spawn/poll') {
-        req.resume();
-        sendJson(res, 200, { spawns: spawn.poll() });
+        readJson(req)
+          .then((body) => sendJson(res, 200, { spawns: spawn.poll(body) }))
+          .catch((err) => fail(res, err));
       } else {
         readJson(req)
           .then((body) => {
@@ -760,7 +761,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
         else
           updates
             .check({ manual: true })
-            .then((status) => sendJson(res, 200, { version: deps.version, ...status }))
+            .then((s) => sendJson(res, 200, { version: deps.version, ...s }))
             .catch((err) => fail(res, err));
       }
       return true;
